@@ -123,7 +123,7 @@ AssemblyItem const& Assembly::append(AssemblyItem _i)
 	return m_items.back();
 }
 
-unsigned Assembly::codeSize(unsigned subTagSize) const
+unsigned Assembly::codeSize(unsigned subTagSize, unsigned dataRefSize) const
 {
 	for (unsigned tagSize = subTagSize; true; ++tagSize)
 	{
@@ -132,7 +132,7 @@ unsigned Assembly::codeSize(unsigned subTagSize) const
 			ret += i.second.size();
 
 		for (AssemblyItem const& i: m_items)
-			ret += i.bytesRequired(tagSize, m_evmVersion, Precision::Precise);
+			ret += i.bytesRequired({.tag = tagSize, .dataRef = dataRefSize}, m_evmVersion, Precision::Precise);
 		if (numberEncodingSize(ret) <= tagSize)
 			return static_cast<unsigned>(ret);
 	}
@@ -1081,24 +1081,8 @@ LinkerObject const& Assembly::assembleLegacy() const
 			"Cannot push and assign immutables in the same assembly subroutine."
 		);
 
-	unsigned bytesRequiredForCode = codeSize(static_cast<unsigned>(subTagSize));
 	m_tagPositionsInBytecode = std::vector<size_t>(m_usedTags, std::numeric_limits<size_t>::max());
-	m_subAssemblyPositionsInBytecode.clear();
-	unsigned bytesPerTag = numberEncodingSize(bytesRequiredForCode);
-	// Adjust bytesPerTag for references to sub assemblies.
-	for (AssemblyItem const& item: m_items)
-		if (item.type() == PushTag)
-		{
-			auto [subId, tagId] = item.splitForeignPushTag();
-			if (subId.empty())
-				continue;
-			solAssert(subId.value < m_subs.size(), "Invalid sub id");
-			auto subTagPosition = m_subs[subId.asIndex()]->m_tagPositionsInBytecode.at(tagId);
-			assertThrow(subTagPosition != std::numeric_limits<size_t>::max(), AssemblyException, "Reference to tag without position.");
-			bytesPerTag = std::max(bytesPerTag, numberEncodingSize(subTagPosition));
-		}
 
-	unsigned bytesRequiredIncludingData = bytesRequiredForCode + 1 + static_cast<unsigned>(m_auxiliaryData.size());
 	// Decide which subassemblies to append after the code. They may be nested, so not every one is in m_subs.
 	// We skip a subassembly if the bytecode already contains an identical copy of it (same bytecode, link and
 	// immutable references) and point to that copy instead. The copy can be another appended subassembly
@@ -1123,6 +1107,7 @@ LinkerObject const& Assembly::assembleLegacy() const
 	// and the offset of that copy within the direct subassembly, not within this assembly.
 	std::map<LinkerObject, std::pair<SubAssemblyID, size_t>> availableSubObjects;
 	std::set<SubAssemblyID> subsToAppend;
+	unsigned bytesRequiredForSubs = 0;
 	for (SubAssemblyID const subId: subsBySize)
 	{
 		Assembly const* subAssembly = subAssemblyById(subId);
@@ -1130,14 +1115,39 @@ LinkerObject const& Assembly::assembleLegacy() const
 		if (availableSubObjects.count(subObject))
 			continue;
 		subsToAppend.insert(subId);
-		bytesRequiredIncludingData += static_cast<unsigned>(subObject.bytecode.size());
+		bytesRequiredForSubs += static_cast<unsigned>(subObject.bytecode.size());
 		availableSubObjects.emplace(subObject, std::make_pair(subId, size_t{0}));
 		subAssembly->forEachSubObjectInBytecode([&](LinkerObject const& _object, size_t _position) {
 			availableSubObjects.emplace(_object, std::make_pair(subId, _position));
 		}, 0);
 	}
 
-	unsigned bytesPerDataRef = numberEncodingSize(bytesRequiredIncludingData);
+	// bytesPerDataRef and the total size depend on each other, so iterate until it stabilizes.
+	unsigned bytesRequiredForCode = 0;
+	unsigned bytesRequiredIncludingData = 0;
+	unsigned bytesPerDataRef = 0;
+	for (unsigned nextBytesPerDataRef = 1; nextBytesPerDataRef != bytesPerDataRef; )
+	{
+		bytesPerDataRef = nextBytesPerDataRef;
+		bytesRequiredForCode = codeSize(static_cast<unsigned>(subTagSize), bytesPerDataRef);
+		bytesRequiredIncludingData = bytesRequiredForCode + 1 + static_cast<unsigned>(m_auxiliaryData.size()) + bytesRequiredForSubs;
+		nextBytesPerDataRef = numberEncodingSize(bytesRequiredIncludingData);
+	}
+
+	m_subAssemblyPositionsInBytecode.clear();
+	unsigned bytesPerTag = numberEncodingSize(bytesRequiredForCode);
+	// Adjust bytesPerTag for references to sub assemblies.
+	for (AssemblyItem const& item: m_items)
+		if (item.type() == PushTag)
+		{
+			auto [subId, tagId] = item.splitForeignPushTag();
+			if (subId.empty())
+				continue;
+			solAssert(subId.value < m_subs.size(), "Invalid sub id");
+			auto subTagPosition = m_subs[subId.asIndex()]->m_tagPositionsInBytecode.at(tagId);
+			assertThrow(subTagPosition != std::numeric_limits<size_t>::max(), AssemblyException, "Reference to tag without position.");
+			bytesPerTag = std::max(bytesPerTag, numberEncodingSize(subTagPosition));
+		}
 	ret.bytecode.reserve(bytesRequiredIncludingData);
 
 	TagRefs tagRefs;
