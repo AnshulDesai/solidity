@@ -123,9 +123,9 @@ AssemblyItem const& Assembly::append(AssemblyItem _i)
 	return m_items.back();
 }
 
-unsigned Assembly::codeSize(unsigned subTagSize, unsigned dataRefSize) const
+size_t Assembly::codeSize(size_t subTagSize, size_t dataRefSize) const
 {
-	for (unsigned tagSize = subTagSize; true; ++tagSize)
+	for (size_t tagSize = subTagSize; true; ++tagSize)
 	{
 		size_t ret = 1;
 		for (auto const& i: m_data)
@@ -134,7 +134,7 @@ unsigned Assembly::codeSize(unsigned subTagSize, unsigned dataRefSize) const
 		for (AssemblyItem const& i: m_items)
 			ret += i.bytesRequired({.tag = tagSize, .dataRef = dataRefSize}, m_evmVersion, Precision::Precise);
 		if (numberEncodingSize(ret) <= tagSize)
-			return static_cast<unsigned>(ret);
+			return ret;
 	}
 }
 
@@ -1107,7 +1107,7 @@ LinkerObject const& Assembly::assembleLegacy() const
 	// and the offset of that copy within the direct subassembly, not within this assembly.
 	std::map<LinkerObject, std::pair<SubAssemblyID, size_t>> availableSubObjects;
 	std::set<SubAssemblyID> subsToAppend;
-	unsigned bytesRequiredForSubs = 0;
+	size_t bytesRequiredForSubs = 0;
 	for (SubAssemblyID const subId: subsBySize)
 	{
 		Assembly const* subAssembly = subAssemblyById(subId);
@@ -1115,7 +1115,7 @@ LinkerObject const& Assembly::assembleLegacy() const
 		if (availableSubObjects.count(subObject))
 			continue;
 		subsToAppend.insert(subId);
-		bytesRequiredForSubs += static_cast<unsigned>(subObject.bytecode.size());
+		bytesRequiredForSubs += subObject.bytecode.size();
 		availableSubObjects.emplace(subObject, std::make_pair(subId, size_t{0}));
 		subAssembly->forEachSubObjectInBytecode([&](LinkerObject const& _object, size_t _position) {
 			availableSubObjects.emplace(_object, std::make_pair(subId, _position));
@@ -1123,14 +1123,14 @@ LinkerObject const& Assembly::assembleLegacy() const
 	}
 
 	// bytesPerDataRef and the total size depend on each other, so iterate until it stabilizes.
-	unsigned bytesRequiredForCode = 0;
-	unsigned bytesRequiredIncludingData = 0;
+	size_t bytesRequiredForCode = 0;
+	size_t bytesRequiredIncludingData = 0;
 	unsigned bytesPerDataRef = 0;
 	for (unsigned nextBytesPerDataRef = 1; nextBytesPerDataRef != bytesPerDataRef; )
 	{
 		bytesPerDataRef = nextBytesPerDataRef;
-		bytesRequiredForCode = codeSize(static_cast<unsigned>(subTagSize), bytesPerDataRef);
-		bytesRequiredIncludingData = bytesRequiredForCode + 1 + static_cast<unsigned>(m_auxiliaryData.size()) + bytesRequiredForSubs;
+		bytesRequiredForCode = codeSize(subTagSize, bytesPerDataRef);
+		bytesRequiredIncludingData = bytesRequiredForCode + 1 + m_auxiliaryData.size() + bytesRequiredForSubs;
 		nextBytesPerDataRef = numberEncodingSize(bytesRequiredIncludingData);
 	}
 
